@@ -299,6 +299,94 @@ function getWebviewContent(): string {
             text-overflow: ellipsis;
         }
 
+        /* Live Recursion Tree */
+        .rtree-wrapper {
+            width: 100%;
+            overflow-x: auto;
+            padding: 8px 0;
+            background: rgba(0, 0, 0, 0.22);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            margin-bottom: 12px;
+        }
+
+        .rtree-legend {
+            display: flex;
+            gap: 14px;
+            font-size: 11px;
+            color: var(--text-dim);
+            padding: 0 12px 6px;
+            border-bottom: 1px solid var(--border);
+            margin-bottom: 6px;
+        }
+
+        .rtree-legend span { display: flex; align-items: center; gap: 5px; }
+        .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+        .dot.blue { background: var(--accent-blue); box-shadow: 0 0 6px var(--accent-blue); }
+        .dot.amber { background: var(--accent-amber); }
+        .dot.green { background: var(--accent-green); }
+
+        .rtree-edge { fill: none; stroke: #475569; stroke-width: 1.8px; transition: all 0.25s; }
+        .rtree-edge.active-path { stroke: var(--accent-blue); stroke-width: 2.8px; }
+        .rtree-edge.solved-path { stroke: var(--accent-green); stroke-width: 2px; opacity: 0.7; }
+
+        .rtree-node rect {
+            rx: 7px;
+            ry: 7px;
+            fill: #1e293b;
+            stroke: #475569;
+            stroke-width: 1.8px;
+            transition: all 0.25s;
+        }
+        .rtree-node.active rect {
+            fill: rgba(56, 189, 248, 0.18);
+            stroke: var(--accent-blue);
+            stroke-width: 2.5px;
+            filter: drop-shadow(0 0 8px rgba(56, 189, 248, 0.55));
+        }
+        .rtree-node.waiting rect {
+            fill: rgba(245, 158, 11, 0.1);
+            stroke: var(--accent-amber);
+            stroke-dasharray: 4 2;
+        }
+        .rtree-node.solved rect {
+            fill: rgba(16, 185, 129, 0.14);
+            stroke: var(--accent-green);
+        }
+
+        .rtree-title {
+            fill: var(--text-dim);
+            font-family: var(--code-font);
+            font-size: 10px;
+            font-weight: 700;
+            text-anchor: middle;
+        }
+        .rtree-node.active .rtree-title { fill: var(--accent-blue); }
+        .rtree-node.waiting .rtree-title { fill: var(--accent-amber); }
+        .rtree-node.solved .rtree-title { fill: var(--accent-green); }
+
+        .rtree-input {
+            fill: #ffffff;
+            font-family: var(--code-font);
+            font-size: 11px;
+            font-weight: 600;
+            text-anchor: middle;
+        }
+        .rtree-output {
+            fill: var(--accent-green);
+            font-family: var(--code-font);
+            font-size: 10.5px;
+            font-weight: 700;
+            text-anchor: middle;
+        }
+        .rtree-waiting-txt {
+            fill: var(--accent-amber);
+            font-family: var(--code-font);
+            font-size: 9.5px;
+            font-style: italic;
+            text-anchor: middle;
+        }
+
         /* Array & Divide-and-Conquer Cells */
         .cells-container {
             display: flex;
@@ -630,8 +718,8 @@ function getWebviewContent(): string {
             } else if (curr.mode === 'graph') {
                 noteCard.className = 'teacher-note bfs';
                 noteType.innerText = 'GRAPH TRAVERSAL STEP';
-                const nodeVal = locals['node'] ?? '-';
-                const neighborVal = locals['neighbor'] ?? null;
+                const nodeVal = locals['node'] !== undefined ? locals['node'] : '-';
+                const neighborVal = locals['neighbor'] !== undefined ? locals['neighbor'] : null;
                 noteText.innerHTML = neighborVal !== null
                     ? 'Inspecting neighbor <code>' + neighborVal + '</code> from node <code>' + nodeVal + '</code>.'
                     : 'Exploring node <code>' + nodeVal + '</code>.';
@@ -643,23 +731,204 @@ function getWebviewContent(): string {
             }
         }
 
-        function renderDivideConquerStage(curr, locals, container, stageLabel) {
-            const rangeText = curr.range ? ' • Active Slice [' + curr.range[0] + '..' + curr.range[1] + ']' : '';
-            stageLabel.innerText = 'Memory Layout (' + (curr.array_name || 'arr') + ')' + rangeText;
+        function renderRecursionTree(container) {
+            // 1. Build tree state up to current step index
+            const nodesMap = new Map();
+            const roots = [];
 
-            // Primary Array with Subarray Dimming + Mid/Pivot Highlight
-            if (curr.array && Array.isArray(curr.array)) {
+            for (let s = 0; s <= index; s++) {
+                const ev = events[s];
+                if (!ev.node_id) continue;
+
+                if (!nodesMap.has(ev.node_id)) {
+                    const node = {
+                        id: ev.node_id,
+                        parentId: ev.parent_id,
+                        func: ev.func,
+                        input: ev.slice_preview,
+                        output: null,
+                        status: 'active',
+                        children: []
+                    };
+                    nodesMap.set(ev.node_id, node);
+                    if (ev.parent_id && nodesMap.has(ev.parent_id)) {
+                        nodesMap.get(ev.parent_id).children.push(node);
+                    } else {
+                        roots.push(node);
+                    }
+                }
+
+                if (ev.event === 'return') {
+                    const node = nodesMap.get(ev.node_id);
+                    node.status = 'solved';
+                    node.output = ev.return_val !== null && ev.return_val !== undefined
+                        ? ev.return_val
+                        : ev.slice_preview;
+                }
+            }
+
+            if (roots.length === 0) return;
+
+            // 2. Mark Active Stack Path (top = active, ancestors = waiting)
+            const currStackIds = (events[index].call_stack || []).map(f => f.node_id);
+            const activeSet = new Set(currStackIds);
+            const topId = currStackIds[currStackIds.length - 1];
+
+            nodesMap.forEach(node => {
+                if (node.status === 'solved') return;
+
+                if (node.id === topId) {
+                    node.status = 'active';
+                } else if (activeSet.has(node.id)) {
+                    node.status = 'waiting';
+                }
+            });
+
+            // 3. Auto-layout (leaf-count X, depth Y)
+            const NODE_W = 128;
+            const NODE_H = 54;
+            const GAP_X = 18;
+            const GAP_Y = 78;
+
+            let leafCounter = 0;
+            let maxDepth = 0;
+
+            function layout(node, depth) {
+                maxDepth = Math.max(maxDepth, depth);
+                node.y = 20 + depth * GAP_Y;
+                if (node.children.length === 0) {
+                    node.x = 20 + leafCounter * (NODE_W + GAP_X);
+                    leafCounter++;
+                } else {
+                    node.children.forEach(child => layout(child, depth + 1));
+                    const first = node.children[0].x;
+                    const last = node.children[node.children.length - 1].x;
+                    node.x = (first + last) / 2;
+                }
+            }
+            roots.forEach(r => layout(r, 0));
+
+            const svgW = Math.max(460, leafCounter * (NODE_W + GAP_X) + 40);
+            const svgH = (maxDepth + 1) * GAP_Y + 30;
+
+            // 4. Build Wrapper + Legend + SVG
+            const wrapper = document.createElement('div');
+            wrapper.className = 'rtree-wrapper';
+            wrapper.innerHTML =
+                '<div class="rtree-legend">' +
+                '<span><i class="dot blue"></i> Active Frame</span>' +
+                '<span><i class="dot amber"></i> Waiting Parent (On Stack)</span>' +
+                '<span><i class="dot green"></i> Solved / Returned</span>' +
+                '</div>';
+
+            const svgNS = "http://www.w3.org/2000/svg";
+            const svg = document.createElementNS(svgNS, "svg");
+            svg.setAttribute('width', String(svgW));
+            svg.setAttribute('height', String(svgH));
+            svg.style.display = 'block';
+            svg.style.margin = '0 auto';
+
+            // Draw curved edges first
+            nodesMap.forEach(node => {
+                node.children.forEach(child => {
+                    const x1 = node.x + NODE_W / 2;
+                    const y1 = node.y + NODE_H;
+                    const x2 = child.x + NODE_W / 2;
+                    const y2 = child.y;
+                    const midY = (y1 + y2) / 2;
+
+                    const path = document.createElementNS(svgNS, "path");
+                    path.setAttribute('d', 'M ' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + midY + ', ' + x2 + ' ' + midY + ', ' + x2 + ' ' + y2);
+                    let edgeClass = 'rtree-edge';
+                    if (activeSet.has(node.id) && activeSet.has(child.id)) {
+                        edgeClass += ' active-path';
+                    } else if (child.status === 'solved') {
+                        edgeClass += ' solved-path';
+                    }
+                    path.setAttribute('class', edgeClass);
+                    svg.appendChild(path);
+                });
+            });
+
+            // Draw nodes
+            const fmt = (val) => {
+                if (val === null || val === undefined) return '';
+                const str = typeof val === 'string' ? val : JSON.stringify(val);
+                return str.length > 18 ? str.slice(0, 17) + '…' : str;
+            };
+
+            nodesMap.forEach(node => {
+                const g = document.createElementNS(svgNS, "g");
+                g.setAttribute('class', 'rtree-node ' + node.status);
+                g.setAttribute('transform', 'translate(' + node.x + ', ' + node.y + ')');
+
+                const rect = document.createElementNS(svgNS, "rect");
+                rect.setAttribute('width', String(NODE_W));
+                rect.setAttribute('height', String(NODE_H));
+                g.appendChild(rect);
+
+                const title = document.createElementNS(svgNS, "text");
+                title.setAttribute('x', String(NODE_W / 2));
+                title.setAttribute('y', '15');
+                title.setAttribute('class', 'rtree-title');
+                title.textContent = node.func + '()';
+                g.appendChild(title);
+
+                const inp = document.createElementNS(svgNS, "text");
+                inp.setAttribute('x', String(NODE_W / 2));
+                inp.setAttribute('y', '31');
+                inp.setAttribute('class', 'rtree-input');
+                inp.textContent = fmt(node.input);
+                g.appendChild(inp);
+
+                if (node.status === 'solved' && node.output !== null) {
+                    const out = document.createElementNS(svgNS, "text");
+                    out.setAttribute('x', String(NODE_W / 2));
+                    out.setAttribute('y', '46');
+                    out.setAttribute('class', 'rtree-output');
+                    out.textContent = '➔ ' + fmt(node.output);
+                    g.appendChild(out);
+                } else if (node.status === 'waiting') {
+                    const wait = document.createElementNS(svgNS, "text");
+                    wait.setAttribute('x', String(NODE_W / 2));
+                    wait.setAttribute('y', '46');
+                    wait.setAttribute('class', 'rtree-waiting-txt');
+                    wait.textContent = 'waiting...';
+                    g.appendChild(wait);
+                }
+
+                svg.appendChild(g);
+            });
+
+            wrapper.appendChild(svg);
+            container.appendChild(wrapper);
+        }
+
+function renderDivideConquerStage(curr, locals, container, stageLabel) {
+            // 1. Live Recursion Tree
+            renderRecursionTree(container);
+
+            const isListReturn = curr.event === 'return' && Array.isArray(curr.return_val);
+            const displayArray = isListReturn ? curr.return_val : curr.array;
+            const rangeText = curr.range ? ' • Active Slice [' + curr.range[0] + '..' + curr.range[1] + ']' : '';
+
+            stageLabel.innerText = isListReturn
+                ? 'Returned Result from ' + curr.func + '()'
+                : 'Recursion Tree & Memory Layout (' + (curr.array_name || 'arr') + ')' + rangeText;
+
+            // 2. Primary Array with Subarray Dimming + Mid/Pivot Highlight
+            if (displayArray && Array.isArray(displayArray)) {
                 const cells = document.createElement('div');
                 cells.className = 'cells-container';
 
-                curr.array.forEach((val, idx) => {
+                displayArray.forEach((val, idx) => {
                     const col = document.createElement('div');
                     col.className = 'cell-column';
-                    if (curr.range && (idx < curr.range[0] || idx > curr.range[1])) {
+                    if (!isListReturn && curr.range && (idx < curr.range[0] || idx > curr.range[1])) {
                         col.classList.add('out-of-range');
                     }
 
-                    const matchingPointers = Object.entries(curr.pointers || {})
+                    const matchingPointers = isListReturn ? [] : Object.entries(curr.pointers || {})
                         .filter(([_, pIdx]) => pIdx === idx)
                         .map(([pName]) => pName);
 
@@ -674,7 +943,10 @@ function getWebviewContent(): string {
                     box.className = 'cell-box';
                     box.innerText = val;
 
-                    if (curr.changed_indices && curr.changed_indices.includes(idx)) {
+                    if (isListReturn) {
+                        box.style.borderColor = 'var(--accent-green)';
+                        box.style.background = 'rgba(16, 185, 129, 0.2)';
+                    } else if (curr.changed_indices && curr.changed_indices.includes(idx)) {
                         box.classList.add('mutate-active');
                     } else if (curr.pivot_idx === idx) {
                         box.classList.add('pivot-active');
@@ -693,7 +965,7 @@ function getWebviewContent(): string {
                 container.appendChild(cells);
             }
 
-            // Auxiliary Sub-Arrays (L, R, left, right, sorted_arr, etc.)
+            // 3. Auxiliary Sub-Arrays (L, R, left, right, sorted_arr, etc.)
             const aux = curr.aux_arrays || {};
             if (Object.keys(aux).length > 0) {
                 const auxSection = document.createElement('div');
